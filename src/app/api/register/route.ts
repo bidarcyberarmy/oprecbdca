@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { isRegistrationOpen, oprecConfig } from "@/config/oprec.config";
+import { getOprecSettings } from "@/lib/oprec-settings";
 import {
   checkRegistrationRateLimit,
   extractClientIp,
@@ -28,8 +28,9 @@ function jsonResponse(body: Record<string, unknown>, status: number, headers?: H
 }
 
 export async function POST(request: Request) {
-  if (!isRegistrationOpen()) {
-    return jsonResponse({ error: oprecConfig.closedMessage }, 403);
+  const settings = await getOprecSettings();
+  if (!settings.isEffectiveOpen) {
+    return jsonResponse({ error: settings.closedMessage }, 403);
   }
 
   const contentType = request.headers.get("content-type") ?? "";

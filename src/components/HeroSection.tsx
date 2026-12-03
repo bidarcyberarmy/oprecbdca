@@ -3,10 +3,10 @@
 import Link from "next/link";
 import { CalendarClock, MapPin } from "lucide-react";
 import { oprecConfig } from "@/config/oprec.config";
-import { useRegistrationOpen } from "@/lib/use-registration-open";
+import { useOprecStatus } from "@/lib/use-registration-open";
 
 export function HeroSection() {
-  const isOpen = useRegistrationOpen();
+  const { isOpen, deadlineLabel } = useOprecStatus();
 
   return (
     <section className="relative overflow-hidden border-b border-line">
@@ -72,7 +72,7 @@ export function HeroSection() {
             <span>
               Batas pendaftaran:{" "}
               <strong className="font-semibold text-ink">
-                {oprecConfig.registrationDeadline}
+                {deadlineLabel}
               </strong>
             </span>
           </div>

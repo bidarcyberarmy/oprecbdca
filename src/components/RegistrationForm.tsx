@@ -20,7 +20,7 @@ import {
   oprecConfig,
   type Division,
 } from "@/config/oprec.config";
-import { useRegistrationOpen } from "@/lib/use-registration-open";
+import { useOprecStatus } from "@/lib/use-registration-open";
 
 interface RegistrationFormProps {
   initialDivision?: string;
@@ -61,7 +61,7 @@ function HelpContactCard({ className = "" }: { className?: string }) {
 export function RegistrationForm({
   initialDivision = "",
 }: RegistrationFormProps) {
-  const isOpen = useRegistrationOpen();
+  const { isOpen, deadlineLabel, closedMessage } = useOprecStatus();
   const [selectedDivision, setSelectedDivision] =
     useState<string>(initialDivision);
   const [fullName, setFullName] = useState("");
@@ -131,7 +131,7 @@ export function RegistrationForm({
               Pendaftaran {oprecConfig.periodLabel} Ditutup
             </h1>
             <p className="mt-2.5 text-sm leading-relaxed text-muted">
-              {oprecConfig.closedMessage}
+              {closedMessage}
             </p>
             <div className="mt-6 flex flex-wrap gap-3">
               <a
@@ -253,7 +253,7 @@ export function RegistrationForm({
             <p className="mt-3 text-sm leading-relaxed text-muted">
               Tutup{" "}
               <strong className="font-semibold text-ink">
-                {oprecConfig.registrationDeadline}
+                {deadlineLabel}
               </strong>
             </p>
 

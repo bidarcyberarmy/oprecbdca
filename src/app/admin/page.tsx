@@ -1,5 +1,10 @@
 import { redirect } from "next/navigation";
 import { AdminDashboardClient } from "@/components/admin/AdminDashboardClient";
+import {
+  buildDefaultOprecSettings,
+  getOprecSettings,
+  type OprecRuntimeSettings,
+} from "@/lib/oprec-settings";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import type { RegistrationRecord } from "@/lib/validation";
 
@@ -9,6 +14,7 @@ export default async function AdminDashboardPage() {
   let registrations: RegistrationRecord[] = [];
   let userEmail = "";
   let loadError: string | null = null;
+  let initialSettings: OprecRuntimeSettings = buildDefaultOprecSettings();
 
   try {
     const supabase = await createServerSupabaseClient();
@@ -22,12 +28,17 @@ export default async function AdminDashboardPage() {
 
     userEmail = user.email ?? "Panitia BDCA";
 
-    const { data, error } = await supabase
-      .from("registrations")
-      .select(
-        "id, created_at, full_name, nim, major, semester, whatsapp, division, reason, experience, organization"
-      )
-      .order("created_at", { ascending: false });
+    const [{ data, error }, runtimeSettings] = await Promise.all([
+      supabase
+        .from("registrations")
+        .select(
+          "id, created_at, full_name, nim, major, semester, whatsapp, division, reason, experience, organization"
+        )
+        .order("created_at", { ascending: false }),
+      getOprecSettings(),
+    ]);
+
+    initialSettings = runtimeSettings;
 
     if (error) {
       console.error("Failed loading registrations in /admin:", error.message);
@@ -49,6 +60,7 @@ export default async function AdminDashboardPage() {
       registrations={registrations}
       userEmail={userEmail}
       loadError={loadError}
+      initialSettings={initialSettings}
     />
   );
 }

@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   AlertCircle,
+  CalendarClock,
   CheckCircle2,
   Download,
   ExternalLink,
@@ -16,6 +17,7 @@ import {
   Pencil,
   RefreshCw,
   Search,
+  Settings2,
   Trash2,
   Users,
   X,
@@ -27,6 +29,7 @@ import {
   oprecConfig,
 } from "@/config/oprec.config";
 import { formatWibDateTime } from "@/lib/format";
+import type { OprecRuntimeSettings } from "@/lib/oprec-settings";
 import { createBrowserSupabaseClient } from "@/lib/supabase/client";
 import type { RegistrationRecord } from "@/lib/validation";
 
@@ -34,6 +37,7 @@ interface AdminDashboardClientProps {
   registrations: RegistrationRecord[];
   userEmail: string;
   loadError: string | null;
+  initialSettings: OprecRuntimeSettings;
 }
 
 interface EditFormState {
@@ -74,13 +78,60 @@ function createInitialEditState(record: RegistrationRecord): EditFormState {
   };
 }
 
+function extractWibDateAndTime(isoString: string): {
+  date: string;
+  time: string;
+} {
+  const parsed = new Date(isoString);
+  const safeDate = Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Jakarta",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(safeDate);
+
+  const get = (type: string, fallback: string) =>
+    parts.find((p) => p.type === type)?.value ?? fallback;
+
+  const hour = get("hour", "23") === "24" ? "00" : get("hour", "23");
+  return {
+    date: `${get("year", "2026")}-${get("month", "12")}-${get("day", "02")}`,
+    time: `${hour}:${get("minute", "59")}`,
+  };
+}
+
+function getFutureWibDate(daysFromNow: number): string {
+  const future = new Date(Date.now() + daysFromNow * 24 * 60 * 60 * 1000);
+  return extractWibDateAndTime(future.toISOString()).date;
+}
+
 export function AdminDashboardClient({
   registrations,
   userEmail,
   loadError,
+  initialSettings,
 }: AdminDashboardClientProps) {
   const router = useRouter();
   const [items, setItems] = useState<RegistrationRecord[]>(registrations);
+  const [oprecSettings, setOprecSettings] =
+    useState<OprecRuntimeSettings>(initialSettings);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [settingsIsOpen, setSettingsIsOpen] = useState(initialSettings.isOpen);
+  const [settingsDate, setSettingsDate] = useState(
+    () => extractWibDateAndTime(initialSettings.deadlineIso).date
+  );
+  const [settingsTime, setSettingsTime] = useState(
+    () => extractWibDateAndTime(initialSettings.deadlineIso).time
+  );
+  const [settingsClosedMessage, setSettingsClosedMessage] = useState(
+    initialSettings.closedMessage
+  );
+  const [settingsError, setSettingsError] = useState<string | null>(null);
+  const [isSavingSettings, setIsSavingSettings] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [divisionFilter, setDivisionFilter] = useState<string>("ALL");
   const [selectedRecord, setSelectedRecord] =
@@ -105,7 +156,87 @@ export function AdminDashboardClient({
   }, [registrations]);
 
   useEffect(() => {
-    if (!selectedRecord && !editingRecord && !deletingRecord) return;
+    setOprecSettings(initialSettings);
+  }, [initialSettings]);
+
+  function openSettingsModal() {
+    const { date, time } = extractWibDateAndTime(oprecSettings.deadlineIso);
+    setSettingsIsOpen(oprecSettings.isOpen);
+    setSettingsDate(date);
+    setSettingsTime(time);
+    setSettingsClosedMessage(oprecSettings.closedMessage);
+    setSettingsError(null);
+    setIsSettingsOpen(true);
+  }
+
+  function applyExtendPreset(days: number) {
+    setSettingsIsOpen(true);
+    setSettingsDate(getFutureWibDate(days));
+    setSettingsTime("23:59");
+    setSettingsError(null);
+  }
+
+  async function handleSaveSettings(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setSettingsError(null);
+
+    if (!settingsDate || !settingsTime) {
+      setSettingsError("Tanggal dan jam tutup pendaftaran wajib diisi.");
+      return;
+    }
+
+    const deadlineIso = `${settingsDate}T${settingsTime}:59+07:00`;
+    if (Number.isNaN(Date.parse(deadlineIso))) {
+      setSettingsError("Format tanggal atau jam tidak valid.");
+      return;
+    }
+
+    setIsSavingSettings(true);
+    try {
+      const response = await fetch("/api/admin/settings", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          isOpen: settingsIsOpen,
+          deadlineIso,
+          closedMessage: settingsClosedMessage.trim(),
+        }),
+      });
+
+      const payload = await response.json();
+      if (!response.ok) {
+        setSettingsError(
+          payload.error || "Gagal menyimpan pengaturan pendaftaran."
+        );
+        return;
+      }
+
+      const updated = payload.data as OprecRuntimeSettings;
+      setOprecSettings(updated);
+      setIsSettingsOpen(false);
+      setStatusNotice(
+        updated.isEffectiveOpen
+          ? `Pendaftaran dibuka hingga ${updated.deadlineLabel}.`
+          : `Status pendaftaran disimpan: Ditutup (batas ${updated.deadlineLabel}).`
+      );
+    } catch {
+      setSettingsError(
+        "Koneksi terganggu saat menyimpan pengaturan pendaftaran."
+      );
+    } finally {
+      setIsSavingSettings(false);
+    }
+  }
+
+  useEffect(() => {
+    if (
+      !selectedRecord &&
+      !editingRecord &&
+      !deletingRecord &&
+      !isSettingsOpen
+    ) {
+      return;
+    }
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
         setSelectedRecord(null);
@@ -114,11 +245,13 @@ export function AdminDashboardClient({
         setEditError(null);
         setDeletingRecord(null);
         setDeleteError(null);
+        setIsSettingsOpen(false);
+        setSettingsError(null);
       }
     }
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [selectedRecord, editingRecord, deletingRecord]);
+  }, [selectedRecord, editingRecord, deletingRecord, isSettingsOpen]);
 
   async function handleExportExcel(records: RegistrationRecord[], filter: string) {
     setIsExporting(true);
@@ -379,6 +512,79 @@ export function AdminDashboardClient({
             </button>
           </div>
         )}
+
+        {/* Registration Schedule & Open/Close Control Bar */}
+        <section
+          aria-label="Status dan jadwal pendaftaran"
+          className="mb-6 rounded-[0.85rem] border border-line bg-surface p-4 sm:p-5"
+        >
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-3.5">
+              <div
+                className={`mt-0.5 inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-[0.65rem] ${
+                  oprecSettings.isEffectiveOpen
+                    ? "bg-emerald-50 text-emerald-700"
+                    : "bg-amber-50 text-amber-700"
+                }`}
+              >
+                <CalendarClock className="h-5 w-5" aria-hidden="true" />
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                      oprecSettings.isEffectiveOpen
+                        ? "bg-emerald-50 text-emerald-800"
+                        : "bg-amber-50 text-amber-800"
+                    }`}
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        oprecSettings.isEffectiveOpen
+                          ? "bg-emerald-600"
+                          : "bg-amber-600"
+                      }`}
+                      aria-hidden="true"
+                    />
+                    {oprecSettings.isEffectiveOpen
+                      ? "Pendaftaran Dibuka"
+                      : !oprecSettings.isOpen
+                      ? "Pendaftaran Ditutup (Manual)"
+                      : "Pendaftaran Ditutup (Lewat Batas Waktu)"}
+                  </span>
+                  {oprecSettings.source === "fallback" && (
+                    <span className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800">
+                      Tabel oprec_settings belum dibuat
+                    </span>
+                  )}
+                </div>
+                <p className="mt-1.5 text-sm text-ink">
+                  Batas pendaftaran:{" "}
+                  <strong className="font-semibold">
+                    {oprecSettings.deadlineLabel}
+                  </strong>
+                </p>
+                {oprecSettings.updatedAt && (
+                  <p className="mt-0.5 text-xs text-muted">
+                    Terakhir diatur {formatWibDateTime(oprecSettings.updatedAt)}
+                    {oprecSettings.updatedBy
+                      ? ` oleh ${oprecSettings.updatedBy}`
+                      : ""}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={openSettingsModal}
+              className="bdca-button-primary inline-flex min-h-10 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-[0.55rem] px-4 text-xs font-bold sm:text-sm"
+            >
+              <Settings2 className="h-4 w-4" aria-hidden="true" />
+              <span>Atur / Perpanjang Pendaftaran</span>
+            </button>
+          </div>
+        </section>
 
         {/* Summary Metrics */}
         <section aria-label="Ringkasan statistik pendaftar">
@@ -1165,6 +1371,212 @@ export function AdminDashboardClient({
                 )}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Pengaturan Pembukaan & Perpanjangan Pendaftaran */}
+      {isSettingsOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="settings-modal-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-night/60 p-4 backdrop-blur-[2px]"
+          onClick={() => !isSavingSettings && setIsSettingsOpen(false)}
+        >
+          <div
+            className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-[1rem] border border-line bg-surface p-6 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-4 border-b border-line pb-4">
+              <div>
+                <p className="font-mono text-xs font-semibold uppercase tracking-[0.14em] text-accent">
+                  Kontrol Open Recruitment
+                </p>
+                <h2
+                  id="settings-modal-title"
+                  className="mt-1 text-xl font-bold text-ink"
+                >
+                  Atur Pembukaan &amp; Perpanjangan
+                </h2>
+              </div>
+              <button
+                type="button"
+                disabled={isSavingSettings}
+                onClick={() => setIsSettingsOpen(false)}
+                aria-label="Tutup pengaturan"
+                className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-[0.5rem] border border-line text-muted hover:border-accent hover:text-ink"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveSettings} className="mt-5 space-y-5">
+              {settingsError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2.5 rounded-[0.6rem] border border-red-200 bg-red-50 px-3.5 py-3 text-xs text-red-900"
+                >
+                  <AlertCircle
+                    className="mt-0.5 h-4 w-4 shrink-0 text-red-600"
+                    aria-hidden="true"
+                  />
+                  <span>{settingsError}</span>
+                </div>
+              )}
+
+              {/* Status Toggle */}
+              <div>
+                <span className="block text-xs font-semibold text-ink">
+                  Status Formulir Pendaftaran
+                </span>
+                <div className="mt-2 grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setSettingsIsOpen(true)}
+                    className={`cursor-pointer rounded-[0.6rem] border px-3.5 py-2.5 text-left text-xs font-bold transition-colors ${
+                      settingsIsOpen
+                        ? "border-emerald-600 bg-emerald-50 text-emerald-900"
+                        : "border-line bg-paper text-muted hover:border-accent/60"
+                    }`}
+                  >
+                    <span className="flex items-center gap-2">
+                      <span
+                        className={`h-2 w-2 rounded-full ${
+                          settingsIsOpen ? "bg-emerald-600" : "bg-muted/40"
+                        }`}
+                      />
+                      Buka Pendaftaran
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSettingsIsOpen(false)}
+                    className={`cursor-pointer rounded-[0.6rem] border px-3.5 py-2.5 text-left text-xs font-bold transition-colors ${
+                      !settingsIsOpen
+                        ? "border-amber-600 bg-amber-50 text-amber-900"
+                        : "border-line bg-paper text-muted hover:border-accent/60"
+                    }`}
+                  >
+                    <span className="flex items-center gap-2">
+                      <span
+                        className={`h-2 w-2 rounded-full ${
+                          !settingsIsOpen ? "bg-amber-600" : "bg-muted/40"
+                        }`}
+                      />
+                      Tutup Pendaftaran
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Quick Extend Presets */}
+              <div>
+                <span className="block text-xs font-semibold text-ink">
+                  Perpanjang Cepat (dari hari ini, tutup 23:59 WIB)
+                </span>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {[3, 7, 14].map((days) => (
+                    <button
+                      key={days}
+                      type="button"
+                      onClick={() => applyExtendPreset(days)}
+                      className="cursor-pointer rounded-[0.5rem] border border-line bg-surface-soft px-3 py-1.5 text-xs font-semibold text-accent-deep transition-colors hover:border-accent hover:bg-accent/10"
+                    >
+                      + Perpanjang {days} Hari
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Exact Date & Time (WIB) */}
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label
+                    htmlFor="settings-date"
+                    className="block text-xs font-semibold text-ink"
+                  >
+                    Tanggal Tutup (WIB)
+                  </label>
+                  <input
+                    id="settings-date"
+                    type="date"
+                    required
+                    value={settingsDate}
+                    onChange={(e) => setSettingsDate(e.target.value)}
+                    className="mt-1.5 min-h-10 w-full rounded-[0.55rem] border border-line bg-paper px-3 text-sm text-ink focus:border-accent focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="settings-time"
+                    className="block text-xs font-semibold text-ink"
+                  >
+                    Jam Tutup (WIB)
+                  </label>
+                  <input
+                    id="settings-time"
+                    type="time"
+                    required
+                    value={settingsTime}
+                    onChange={(e) => setSettingsTime(e.target.value)}
+                    className="mt-1.5 min-h-10 w-full rounded-[0.55rem] border border-line bg-paper px-3 text-sm text-ink focus:border-accent focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              {/* Closed Message */}
+              <div>
+                <label
+                  htmlFor="settings-closed-msg"
+                  className="block text-xs font-semibold text-ink"
+                >
+                  Pesan Saat Pendaftaran Ditutup
+                </label>
+                <textarea
+                  id="settings-closed-msg"
+                  rows={3}
+                  required
+                  minLength={10}
+                  maxLength={500}
+                  value={settingsClosedMessage}
+                  onChange={(e) => setSettingsClosedMessage(e.target.value)}
+                  className="mt-1.5 w-full rounded-[0.55rem] border border-line bg-paper p-3 text-sm text-ink focus:border-accent focus:outline-none"
+                />
+                <p className="mt-1 text-[11px] text-muted">
+                  Tampil otomatis di halaman /daftar jika pendaftaran ditutup
+                  atau melewati batas waktu.
+                </p>
+              </div>
+
+              <div className="flex justify-end gap-2.5 border-t border-line pt-4">
+                <button
+                  type="button"
+                  disabled={isSavingSettings}
+                  onClick={() => setIsSettingsOpen(false)}
+                  className="inline-flex min-h-10 cursor-pointer items-center rounded-[0.55rem] border border-line bg-paper px-4 text-sm font-semibold text-ink hover:border-accent"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingSettings}
+                  className="bdca-button-primary inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-[0.55rem] px-5 text-sm font-bold disabled:opacity-60"
+                >
+                  {isSavingSettings ? (
+                    <>
+                      <Loader2
+                        className="h-4 w-4 animate-spin"
+                        aria-hidden="true"
+                      />
+                      <span>Menyimpan...</span>
+                    </>
+                  ) : (
+                    <span>Simpan Pengaturan</span>
+                  )}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
